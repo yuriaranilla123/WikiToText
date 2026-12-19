@@ -1,11 +1,15 @@
 """Settings shared by the GUI and the CLI."""
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
 CONFIG_PATH = Path.home() / ".wiki_to_text_config.json"
 OUTPUT_FOLDER_NAME = "WikiToTextOutput"
+
+GITHUB_REPO = "https://github.com/yuriaranilla123/WikiToText"
+UPDATE_CHECK_INTERVAL_HOURS = 24
 
 REQUEST_DELAY_SECONDS = 1.0     # polite pause between pages
 MAX_RETRIES = 3
@@ -52,7 +56,10 @@ def load_config():
 
 
 def save_config(cfg):
+    """Atomic write, so a crash or power cut can never leave a half-written settings file."""
     try:
-        CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        tmp = CONFIG_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        os.replace(tmp, CONFIG_PATH)
     except Exception:
         pass

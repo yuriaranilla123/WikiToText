@@ -5,16 +5,24 @@ import os
 import signal
 import sys
 import threading
+import time
 
-from .config import OUTPUT_FOLDER_NAME, Options, load_config, parse_namespaces
+from . import __version__
+
+from .config import (OUTPUT_FOLDER_NAME, UPDATE_CHECK_INTERVAL_HOURS, Options, load_config, parse_namespaces,
+                     save_config)
 from .scraper import Scraper
+from .updater import check_for_update, perform_update, repo_configured
 
 
 def build_parser():
     p = argparse.ArgumentParser(
         prog="fandom_to_text",
         description="Turn wiki pages into clean text/XML. Run with no arguments to open the window.")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    p.add_argument("--no-update-check", action="store_true", help="don't look for a newer version at startup")
     sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("update", help="check for a newer version and (if you agree) install it")
 
     def common(sp):
         sp.add_argument("-o", "--out", default=None,
@@ -62,8 +70,53 @@ def cli_ask(info):
             return mapping[ans]
 
 
+def offer_update(forced=False):
+    """Ask whether to install a newer version. Returns True if the program should exit now."""
+    cfg = load_config()
+    if not forced:
+        if not (cfg.get("check_updates", True) and repo_configured() and sys.stdin.isatty()):
+            return False
+        if time.time() - float(cfg.get("last_update_check", 0) or 0) < UPDATE_CHECK_INTERVAL_HOURS * 3600:
+            return False
+    info, err = check_for_update()
+    if err is None or forced:
+        cfg["last_update_check"] = time.time()
+        save_config(cfg)
+    if info is None:
+        if forced:
+            print(err or f"You have the latest version ({__version__}).")
+        return False
+    if not forced and info.version == cfg.get("skip_version"):
+        return False
+    print(f"\nA new version is available: {info.version}  (you have {__version__})")
+    if info.notes:
+        print("What's new:\n  " + info.notes[:500].replace("\n", "\n  "))
+    while True:
+        ans = input("Update now?  y = yes   n = not now   s = skip this version\n> ").strip().lower()
+        if ans in ("y", "n", "s"):
+            break
+    if ans == "s":
+        cfg["skip_version"] = info.version
+        save_config(cfg)
+        return False
+    if ans == "n":
+        return False
+    res = perform_update(info, print, relaunch=False)
+    print(res["message"])
+    return res["kind"] == "replaced"
+
+
 def main(argv):
     args = build_parser().parse_args(argv)
+    if args.command == "update":
+        offer_update(forced=True)
+        return 0
+    if not args.no_update_check:
+        try:
+            if offer_update():
+                return 0
+        except (EOFError, KeyboardInterrupt):
+            print()
     opts = Options(fmt=args.format, output=args.output, skip_existing=not args.no_skip,
                    full_tabs=args.full_tabs, namespaces=parse_namespaces(args.namespaces),
                    delay=args.delay, contact=args.contact, include_links=not args.no_links,

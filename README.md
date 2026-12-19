@@ -33,6 +33,23 @@ On first launch it asks whether to create a **WikiToTextOutput** folder, and you
 - **Automatically:** push a tag like `v1.0.0` (or run *Build Windows exe* from the GitHub *Actions* tab). It builds both exes and attaches them to the Release.
 - **Locally on Windows:** double-click `build_exe.bat` (it installs `requirements-build.txt`, which pins `setuptools<81` because newer versions break PyInstaller with *No module named 'pkg_resources'*); `WikiToText.exe` and `WikiToText-cli.exe` appear right in the project folder, next to `fandom_to_text.py`. They are standalone, so you can also move them anywhere. (They are git-ignored, so they won't be committed.)
 
+## Updates
+
+The program checks GitHub for a newer **Release** (at most once a day) and **asks before doing anything**: *Update now / Later / Skip this version*. You can turn the check off in Options -> Extras, or run it on demand with **Check now** (window) or `py fandom_to_text.py update` (command line; `--no-update-check` skips the startup check).
+
+- **Windows .exe:** downloads the new exe, verifies its size and SHA-256 checksum, then swaps it in as soon as the program closes and restarts it. If anything fails, nothing is changed.
+- **Run from a git clone:** offers `git pull`.
+- **Anything else:** opens the release page.
+
+Settings live in `~/.wiki_to_text_config.json`, are saved as you change them and when you close the window, and survive updates.
+
+### For maintainers: publishing an update
+1. In `wiki_to_text/config.py` set `GITHUB_REPO = "your-name/your-repo"` (update checking stays off until you do).
+2. Bump `__version__` in `wiki_to_text/__init__.py` (for example `1.2.0`), commit and push.
+3. Push a tag with the same number: `git tag v1.2.0 && git push origin v1.2.0`. The workflow builds both exes and publishes them to a Release; users are then offered the update. (The workflow refuses a tag that doesn't match `__version__`.)
+
+Plain commits don't notify users, because there is no new .exe until a Release is built.
+
 ## Install from source
 
 ```

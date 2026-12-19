@@ -18,6 +18,14 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install -r requirements-build.txt
       - run: python -m unittest discover tests
+      - name: Tag must match the program's version number
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          V=$(python -c "import wiki_to_text; print(wiki_to_text.__version__)")
+          if [ "v$V" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match __version__ $V in wiki_to_text/__init__.py"; exit 1
+          fi
       - run: python -m PyInstaller --noconsole --onefile --name WikiToText --hidden-import wiki_to_text.gui --hidden-import wiki_to_text.cli fandom_to_text.py
       - run: python -m PyInstaller --console --onefile --name WikiToText-cli --hidden-import wiki_to_text.gui --hidden-import wiki_to_text.cli fandom_to_text.py
       - uses: actions/upload-artifact@v4

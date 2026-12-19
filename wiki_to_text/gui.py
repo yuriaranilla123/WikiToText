@@ -2,12 +2,16 @@
 
 import os
 import queue
+import re
 import threading
+import time
 
 from . import __version__
-from .config import OUTPUT_FOLDER_NAME, Options, load_config, parse_namespaces, save_config
+from .config import (OUTPUT_FOLDER_NAME, UPDATE_CHECK_INTERVAL_HOURS, Options, load_config, parse_namespaces,
+                     save_config)
 from .scraper import Scraper
 from .theme import apply_theme
+from .updater import check_for_update, perform_update, repo_configured
 
 
 def show_ask_dialog(root, info, reply):
@@ -57,6 +61,46 @@ def show_ask_dialog(root, info, reply):
     return top
 
 
+def show_update_dialog(root, info, on_answer):
+    """'A new version is available' window. on_answer gets 'update', 'later' or 'skip'."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    top = tk.Toplevel(root)
+    top.title("Update available")
+    top.transient(root)
+    top.configure(bg=ttk.Style(root).lookup("TFrame", "background"))
+    frm = ttk.Frame(top, padding=14)
+    frm.pack(fill="both", expand=True)
+    ttk.Label(frm, text=f"Version {info.version} is available", font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
+    ttk.Label(frm, text=f"You have {__version__}.", style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
+    if info.notes:
+        notes = info.notes if len(info.notes) <= 700 else info.notes[:700].rstrip() + " ..."
+        ttk.Label(frm, text="What's new:").pack(anchor="w")
+        ttk.Label(frm, text=notes, wraplength=480, justify="left").pack(anchor="w", pady=(0, 10))
+    ttk.Label(frm, text="Do you want to update now?").pack(anchor="w", pady=(0, 6))
+
+    done = {"v": False}
+
+    def answer(a):
+        if done["v"]:
+            return
+        done["v"] = True
+        top.destroy()
+        on_answer(a)
+
+    row = ttk.Frame(frm)
+    row.pack(anchor="w")
+    for text, a in (("Update now", "update"), ("Later", "later"), ("Skip this version", "skip")):
+        ttk.Button(row, text=text, command=lambda a=a: answer(a)).pack(side="left", padx=(0, 8))
+    top.protocol("WM_DELETE_WINDOW", lambda: answer("later"))
+    top.update_idletasks()
+    top.geometry(f"+{root.winfo_x() + 70}+{root.winfo_y() + 120}")
+    top.grab_set()
+    top.focus_force()
+    return top
+
+
 def run_gui():
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox, scrolledtext
@@ -64,7 +108,8 @@ def run_gui():
     cfg = load_config()
     root = tk.Tk()
     root.title(f"Wiki to Text {__version__}")
-    root.geometry("840x760")
+    size = str(cfg.get("size", ""))
+    root.geometry(size if re.fullmatch(r"\d{3,4}x\d{3,4}", size) else "840x760")
     root.minsize(720, 660)
 
     q = queue.Queue()
@@ -88,6 +133,7 @@ def run_gui():
     depth_var = tk.StringVar(value=str(cfg.get("depth", 1)))
     maxpages_var = tk.StringVar(value=str(cfg.get("max_pages", 100)))
     crosswiki_var = tk.BooleanVar(value=cfg.get("cross_wiki", False))
+    updates_var = tk.BooleanVar(value=cfg.get("check_updates", True))
     status_var = tk.StringVar(value="Ready.")
 
     pad = {"padx": 10, "pady": 4}
@@ -134,6 +180,9 @@ def run_gui():
     lbtn = ttk.Frame(list_frame)
     lbtn.grid(row=1, column=0, sticky="w", pady=4)
     count_var = tk.StringVar(value="0 links")
+    for saved_link in cfg.get("link_list", []):
+        listbox.insert("end", saved_link)
+    count_var.set(f"{listbox.size()} link(s)")
 
     def add_links(event=None):
         existing = set(listbox.get(0, "end"))
@@ -143,15 +192,18 @@ def run_gui():
                 existing.add(tok)
         link_var.set("")
         count_var.set(f"{listbox.size()} link(s)")
+        schedule_save()
 
     def remove_selected():
         for idx in reversed(listbox.curselection()):
             listbox.delete(idx)
         count_var.set(f"{listbox.size()} link(s)")
+        schedule_save()
 
     def clear_all():
         listbox.delete(0, "end")
         count_var.set("0 links")
+        schedule_save()
 
     add_btn.configure(command=add_links)
     ttk.Button(lbtn, text="Remove selected", command=remove_selected).pack(side="left", padx=(0, 6))
@@ -271,6 +323,10 @@ def run_gui():
                              state="readonly", width=10)
     theme_box.grid(row=2, column=1, sticky="w", padx=4, pady=3)
     ttk.Label(af, text="auto = follow your system", style="Muted.TLabel").grid(row=2, column=2, sticky="w", padx=8)
+    ttk.Checkbutton(af, text="Check for updates at startup", variable=updates_var).grid(
+        row=3, column=0, columnspan=2, sticky="w", padx=8, pady=3)
+    ttk.Button(af, text="Check now", command=lambda: check_updates(manual=True)).grid(
+        row=3, column=2, sticky="w", padx=8, pady=3)
 
     # --- start / stop ---
     bf = ttk.Frame(main)
@@ -286,6 +342,73 @@ def run_gui():
     ttk.Label(main, text="Log").grid(row=4, column=0, sticky="w", padx=10)
     log_box = scrolledtext.ScrolledText(main, height=6, wrap="word")
     log_box.grid(row=5, column=0, sticky="nsew", padx=10, pady=(0, 10))
+
+    # ---- settings: saved when changed, on Start, and on close ----
+    def settings():
+        def to_int(var, default, lo):
+            try:
+                v = int(var.get())
+                return v if v >= lo else default
+            except (ValueError, tk.TclError):
+                return default
+        return {"mode": mode_var.get(), "folder": folder_var.get().strip(), "output": output_var.get(),
+                "fmt": fmt_var.get(), "skip": skip_var.get(), "fulltabs": fulltabs_var.get(),
+                "namespaces": ns_var.get(), "contact": contact_var.get().strip(), "theme": theme_var.get(),
+                "links": links_var.get(), "crawl": crawl_var.get(),
+                "depth": to_int(depth_var, cfg.get("depth", 1), 0),
+                "max_pages": to_int(maxpages_var, cfg.get("max_pages", 100), 1),
+                "cross_wiki": crosswiki_var.get(), "check_updates": updates_var.get(),
+                "link_list": list(listbox.get(0, "end")),
+                "size": f"{root.winfo_width()}x{root.winfo_height()}"}
+
+    def persist():
+        state["save_job"] = None
+        try:
+            cfg.update(settings())
+        except tk.TclError:
+            return
+        save_config(cfg)
+
+    def schedule_save(*_):
+        if state.get("save_job"):
+            root.after_cancel(state["save_job"])
+        state["save_job"] = root.after(500, persist)
+
+    for v in (mode_var, folder_var, output_var, fmt_var, skip_var, fulltabs_var, ns_var, contact_var,
+              theme_var, links_var, crawl_var, depth_var, maxpages_var, crosswiki_var, updates_var):
+        v.trace_add("write", schedule_save)
+
+    # ---- updates ----
+    def check_updates(manual=False):
+        def work():
+            info, err = check_for_update()
+            q.put(("update_checked", (info, err, manual)))
+        threading.Thread(target=work, daemon=True).start()
+        if manual:
+            status_var.set("Checking for updates...")
+
+    def on_update_answer(info, a):
+        state["dialog"] = None
+        if a == "skip":
+            cfg["skip_version"] = info.version
+            persist()
+        elif a == "update":
+            if state["running"]:
+                messagebox.showinfo("Busy", "Finish or stop the current job first, then use Check now in Extras.")
+                return
+            status_var.set("Updating...")
+
+            def work():
+                res = perform_update(info, lambda m: emit("log", m), relaunch=True)
+                q.put(("update_result", (res,)))
+            threading.Thread(target=work, daemon=True).start()
+
+    def auto_update_check():
+        if not (updates_var.get() and repo_configured()):
+            return
+        last = float(cfg.get("last_update_check", 0) or 0)
+        if time.time() - last >= UPDATE_CHECK_INTERVAL_HOURS * 3600:
+            check_updates(manual=False)
 
     def retheme(event=None):
         apply_theme(root, theme_var.get(), listbox, log_box)
@@ -329,12 +452,7 @@ def run_gui():
         if crawl and depth == 0:
             messagebox.showinfo("Depth is 0", "Depth 0 means only your own page(s) are scraped, so no links "
                                 "will be followed. Raise Depth to 1 to follow links.")
-        cfg.update({"mode": mode, "folder": folder, "output": output_var.get(), "fmt": fmt_var.get(),
-                    "skip": skip_var.get(), "fulltabs": fulltabs_var.get(), "namespaces": ns_var.get(),
-                    "contact": contact_var.get().strip(), "theme": theme_var.get(), "setup_done": True,
-                    "links": links_var.get(), "crawl": crawl_var.get(), "depth": depth,
-                    "max_pages": max_pages, "cross_wiki": crosswiki_var.get()})
-        save_config(cfg)
+        persist()
         opts = Options(fmt=fmt_var.get(), output=output_var.get(), skip_existing=skip_var.get(),
                        full_tabs=fulltabs_var.get(), namespaces=namespaces, contact=contact_var.get().strip(),
                        include_links=links_var.get(), crawl=crawl, depth=depth, max_pages=max_pages,
@@ -386,6 +504,27 @@ def run_gui():
                     status_var.set(f"{done} / {total} pages")
                 elif kind == "ask":
                     state["dialog"] = show_ask_dialog(root, args[0], args[1])
+                elif kind == "update_checked":
+                    info, err, manual = args
+                    if err is None or manual:
+                        cfg["last_update_check"] = time.time()
+                        persist()
+                    if info is not None:
+                        if manual or info.version != cfg.get("skip_version"):
+                            state["dialog"] = show_update_dialog(root, info, lambda a, i=info: on_update_answer(i, a))
+                    elif manual:
+                        status_var.set("Ready.")
+                        if err:
+                            messagebox.showinfo("Updates", err)
+                        else:
+                            messagebox.showinfo("Updates", f"You have the latest version ({__version__}).")
+                elif kind == "update_result":
+                    res = args[0]
+                    status_var.set("Ready.")
+                    messagebox.showinfo("Update", res["message"])
+                    if res["kind"] == "replaced":
+                        on_close()
+                        return
                 elif kind == "done":
                     set_running(False)
                     status_var.set("Finished.")
@@ -396,6 +535,7 @@ def run_gui():
     def on_close():
         if state["stop"]:
             state["stop"].set()
+        persist()
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", on_close)
@@ -403,4 +543,5 @@ def run_gui():
     retheme()
     poll()
     root.after(300, first_run)
+    root.after(2500, auto_update_check)
     root.mainloop()
