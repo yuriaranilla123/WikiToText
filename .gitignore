@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.vscode/
+.idea/
+# build output
+build/
+dist/
+*.spec
+*.exe
+
+# scraped output
+WikiToText/
+*.xml
+!tests/**/*.xml
