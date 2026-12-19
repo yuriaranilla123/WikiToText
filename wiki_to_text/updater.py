@@ -39,9 +39,22 @@ class UpdateInfo:
     assets: List[dict] = field(default_factory=list)
 
 
+def normalize_repo(value):
+    """Accepts 'owner/repo', 'github.com/owner/repo', 'https://github.com/owner/repo(.git)(/)' ... -> 'owner/repo'."""
+    v = (value or "").strip()
+    v = re.sub(r"^(https?://)?(www\.)?github\.com/", "", v, flags=re.I)
+    parts = [p for p in v.split("/") if p]
+    if len(parts) < 2:
+        return ""
+    owner, name = parts[0], re.sub(r"\.git$", "", parts[1], flags=re.I)
+    if not re.fullmatch(r"[\w.-]+", owner) or not re.fullmatch(r"[\w.-]+", name):
+        return ""
+    return f"{owner}/{name}"
+
+
 def repo_configured(repo=None):
-    repo = repo if repo is not None else GITHUB_REPO
-    return bool(repo) and "OWNER" not in repo and "/" in repo
+    repo = normalize_repo(repo if repo is not None else GITHUB_REPO)
+    return bool(repo) and repo.split("/")[0].upper() != "OWNER"
 
 
 def parse_version(text):
@@ -59,17 +72,18 @@ def is_windows_exe():
 
 def check_for_update(repo=None, current=None, timeout=8) -> Tuple[Optional[UpdateInfo], Optional[str]]:
     """Returns (UpdateInfo or None, error message or None). Never raises."""
-    repo = repo if repo is not None else GITHUB_REPO
+    repo = normalize_repo(repo if repo is not None else GITHUB_REPO)
     current = current or __version__
     if not repo_configured(repo):
-        return None, "Update checking isn't set up yet (GITHUB_REPO in config.py)."
+        return None, "Update checking isn't set up yet (set GITHUB_REPO in config.py)."
     try:
         r = requests.get(f"https://api.github.com/repos/{repo}/releases/latest", timeout=timeout,
                          headers={"Accept": "application/vnd.github+json", "User-Agent": user_agent("")})
     except requests.RequestException:
         return None, "Couldn't reach GitHub (no internet?)."
     if r.status_code == 404:
-        return None, "No releases published yet."
+        return None, ("GitHub found no published release for this repository. Check that GITHUB_REPO is "
+                      "right, that the repository is public, and that a Release (not just a tag) exists.")
     if r.status_code in (403, 429) and r.headers.get("X-RateLimit-Remaining") == "0":
         return None, "GitHub's rate limit was reached - try again in a little while."
     if r.status_code != 200:

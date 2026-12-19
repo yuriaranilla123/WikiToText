@@ -54,6 +54,27 @@ class Versions(unittest.TestCase):
         self.assertGreater(parse_version("2.0"), parse_version("1.99.99"))
 
 
+class RepoNames(unittest.TestCase):
+    def test_all_forms_become_owner_repo(self):
+        for raw in ("yuriaranilla123/WikiToText", "https://github.com/yuriaranilla123/WikiToText",
+                    "https://github.com/yuriaranilla123/WikiToText/", "github.com/yuriaranilla123/WikiToText.git",
+                    "  https://www.github.com/yuriaranilla123/WikiToText/releases/latest "):
+            self.assertEqual(updater.normalize_repo(raw), "yuriaranilla123/WikiToText", raw)
+
+    def test_bad_values(self):
+        for raw in ("", "nonsense", "https://github.com/onlyowner", None):
+            self.assertEqual(updater.normalize_repo(raw), "")
+        self.assertFalse(updater.repo_configured("OWNER/wiki-to-text"))
+        self.assertTrue(updater.repo_configured("https://github.com/yuriaranilla123/WikiToText"))
+
+    def test_api_address_is_built_from_the_short_form(self):
+        with mock.patch.object(updater.requests, "get", return_value=FakeResp(data=RELEASE)) as g:
+            info, _ = check_for_update(repo="https://github.com/yuriaranilla123/WikiToText", current="1.1.0")
+        self.assertEqual(g.call_args[0][0],
+                         "https://api.github.com/repos/yuriaranilla123/WikiToText/releases/latest")
+        self.assertEqual(info.version, "1.2.0")
+
+
 class Check(unittest.TestCase):
     def check(self, resp, current="1.1.0"):
         with mock.patch.object(updater.requests, "get", return_value=resp):
@@ -74,7 +95,7 @@ class Check(unittest.TestCase):
         self.assertEqual(self.check(FakeResp(data=dict(RELEASE, draft=True))), (None, None))
 
     def test_errors_never_raise(self):
-        self.assertIn("No releases", self.check(FakeResp(404))[1])
+        self.assertIn("no published release", self.check(FakeResp(404))[1])
         self.assertIn("rate limit", self.check(FakeResp(403, headers={"X-RateLimit-Remaining": "0"}))[1])
         with mock.patch.object(updater.requests, "get", side_effect=updater.requests.ConnectionError()):
             self.assertIn("Couldn't reach", check_for_update(repo="me/x", current="1.0.0")[1])

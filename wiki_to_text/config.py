@@ -8,6 +8,7 @@ from pathlib import Path
 CONFIG_PATH = Path.home() / ".wiki_to_text_config.json"
 OUTPUT_FOLDER_NAME = "WikiToTextOutput"
 
+# Where updates come from. Either "owner/repo" or the full GitHub link works.
 GITHUB_REPO = "https://github.com/yuriaranilla123/WikiToText"
 UPDATE_CHECK_INTERVAL_HOURS = 24
 
