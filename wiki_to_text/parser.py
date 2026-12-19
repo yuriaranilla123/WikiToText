@@ -9,14 +9,17 @@ import difflib
 import re
 from dataclasses import replace
 
-from bs4 import BeautifulSoup, NavigableString, Tag, Comment
+from bs4 import BeautifulSoup
+from bs4.element import Comment, NavigableString, Tag
 
 SKIP_SELECTORS = [
-    'script', 'style', 'noscript', 'img', 'figure', 'video', 'audio', 'iframe',
+    'script', 'style', 'noscript', 'img', 'video', 'audio', 'iframe',
     '.mw-editsection', '.toc', '#toc', '.navbox', '.printfooter', '.catlinks',
-    'sup.reference', 'ol.references', '.mw-references-wrap', '.reference',
-    '.wikia-gallery', '.wikia-slideshow', '.gallery', '.thumb', '.noprint',
+    'sup.reference', 'ol.references', '.mw-references-wrap', '.reference', '.noprint',
     '.mw-empty-elt', '.pi-image', '.pi-media', '.pi-media-collection',
+    # NOTE: galleries / thumbnails / figures are NOT removed any more. Their images are dropped
+    # (see 'img'), but their captions - which often hold the real content and links - are kept.
+    '.gallery-image-wrapper', '.wikia-gallery-caption:empty',
 ]
 
 HEADINGS = {'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}
@@ -269,6 +272,18 @@ class Renderer:
             for l, v in zip(labels, values):
                 if l or v:
                     out.append(f"{l}: {v}" if l and v else (v or l))
+            return
+
+        # ----- galleries: one line of captions, e.g.  [Survivalist](url) | [Damned](url) -----
+        if cls & {'wikia-gallery', 'gallery', 'mw-gallery-traditional'} and name in ('div', 'ul'):
+            items = []
+            for item in el.select('.wikia-gallery-item, .gallerybox'):
+                cap = item.select_one('.lightbox-caption, .gallerytext')
+                text = cell_text(cap) if cap else ''
+                if text:
+                    items.append(text)
+            if items:
+                out.append(' | '.join(items))
             return
 
         # ----- generic content -----

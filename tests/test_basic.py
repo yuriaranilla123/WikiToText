@@ -53,6 +53,49 @@ class Links(unittest.TestCase):
                 parse_link(bad)
 
 
+class Galleries(unittest.TestCase):
+    """Markup copied from the Decaying Winter perks page (Fandom <gallery>)."""
+    wiki = Wiki("https://rblx-decaying-winter.fandom.com", "")
+    html = (
+        '<h3><span class="mw-headline">Basic Perks</span></h3><p>Multi-purpose perks.</p>'
+        '<div id="gallery-0" class="wikia-gallery wikia-gallery-caption-below wikia-gallery-position-left">'
+        '<div class="wikia-gallery-caption"></div>'
+        '<div class="wikia-gallery-item"><div class="thumb"><div class="gallery-image-wrapper accent" id="Survivalist">'
+        '<a class="image link-internal" href="/wiki/Survivalist"><img src="x.png"></a></div></div>'
+        '<div class="lightbox-caption"><a href="/wiki/Survivalist" title="Survivalist">Survivalist</a></div></div>'
+        '<div class="wikia-gallery-item"><div class="thumb"><div class="gallery-image-wrapper accent" id="Damned">'
+        '<a class="image link-internal" href="/wiki/Damned" title="Damned (24 KB)"><img src="y.png"></a></div></div>'
+        '<div class="lightbox-caption"><a href="/wiki/Damned" title="Damned">Damned</a></div></div></div>'
+        '<h3><span class="mw-headline">Frontline Perks</span></h3>'
+        '<div class="wikia-gallery"><div class="wikia-gallery-item"><div class="thumb"><img src="z.png"></div>'
+        '<div class="lightbox-caption"><a href="/wiki/Drifter">Drifter</a> (Unlockable)</div></div></div>')
+
+    def ctx(self, include=True):
+        return LinkContext(lambda h: classify_href(h, self.wiki.origin + "/", self.wiki), include, True)
+
+    def test_gallery_captions_and_links_are_kept(self):
+        c = self.ctx()
+        t = html_to_text(self.html, links=c)
+        self.assertIn("[Survivalist](https://rblx-decaying-winter.fandom.com/wiki/Survivalist) | "
+                      "[Damned](https://rblx-decaying-winter.fandom.com/wiki/Damned)", t)
+        self.assertIn("[Drifter](https://rblx-decaying-winter.fandom.com/wiki/Drifter) (Unlockable)", t)
+        self.assertNotIn("x.png", t)
+        self.assertEqual([l.title for l in c.links()], ["Survivalist", "Damned", "Drifter"])   # crawler sees them
+
+    def test_gallery_without_links_still_shows_names(self):
+        t = html_to_text(self.html, links=self.ctx(include=False))
+        self.assertIn("Survivalist | Damned", t)
+
+    def test_standard_mediawiki_gallery_and_figure_captions(self):
+        html = ('<ul class="gallery mw-gallery-traditional"><li class="gallerybox"><div class="thumb"><img src="a"></div>'
+                '<div class="gallerytext"><p>Alpha</p></div></li><li class="gallerybox"><div class="gallerytext">'
+                '<p>Beta</p></div></li></ul><figure class="thumb"><a href="/wiki/F"><img src="q"></a>'
+                '<figcaption>A caption</figcaption></figure>')
+        t = html_to_text(html)
+        self.assertIn("Alpha | Beta", t)
+        self.assertIn("A caption", t)
+
+
 class Names(unittest.TestCase):
     def test_windows_reserved_and_illegal(self):
         self.assertEqual(safe_name("Con"), "_Con")
