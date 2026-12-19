@@ -65,6 +65,11 @@ def apply_theme(root, choice, listbox=None, logbox=None):
                         bordercolor=p["border"], lightcolor=p["button"], darkcolor=p["button"])
         style.map(sb, background=[("active", p["hover"])])
     style.configure("Horizontal.TProgressbar", background=p["accent"], troughcolor=p["field"])
+    style.configure("TNotebook", background=p["bg"], bordercolor=p["border"], tabmargins=(2, 4, 2, 0))
+    style.configure("TNotebook.Tab", background=p["button"], foreground=p["fg"], padding=(14, 6),
+                    bordercolor=p["border"], lightcolor=p["border"], darkcolor=p["border"])
+    style.map("TNotebook.Tab", background=[("selected", p["bg"]), ("active", p["hover"])],
+              foreground=[("selected", p["fg"])])
     style.configure("Muted.TLabel", foreground=p["muted"])
 
     root.option_add("*TCombobox*Listbox.background", p["field"])

@@ -9,9 +9,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from wiki_to_text.config import Options
 from wiki_to_text.formats import page_to_xml
-from wiki_to_text.parser import html_to_text
-from wiki_to_text.scraper import Scraper, retry_wait
-from wiki_to_text.wiki import LinkError, Wiki, parse_link, safe_name
+from wiki_to_text.parser import LinkContext, html_to_text
+from wiki_to_text.scraper import Page, Scraper, retry_wait
+from wiki_to_text.wiki import Link, LinkError, Wiki, classify_href, parse_link, safe_name
 
 TABS = ('<div class="wds-tabber"><ul class="wds-tabs"><li>Normal</li><li>Hard</li><li>Master</li></ul>'
         '<div class="wds-tab__content"><p>Cooldown: 5</p><p>Damage: 100</p></div>'
@@ -77,7 +77,7 @@ class Output(unittest.TestCase):
 
         class S(Scraper):
             def fetch_page(self, wiki, t):
-                return t, "Intro\n## A\nx", 1
+                return Page(t, "Intro\n## A\nx", 1)
         d = tempfile.mkdtemp()
         for out in ("single", "files"):
             S(lambda *a: None, threading.Event(), Options(fmt="xml", delay=0)).process(
@@ -85,6 +85,102 @@ class Output(unittest.TestCase):
         for root, _, files in os.walk(d):
             for n in files:
                 minidom.parse(os.path.join(root, n))
+
+
+class Hyperlinks(unittest.TestCase):
+    wiki = Wiki("https://x.fandom.com", "")
+    html = ('<p>See <a href="/wiki/Survivalist">Survivalist</a>, <a href="/wiki/Damned_(perk)">Damned</a>, '
+            '<a href="https://other.fandom.com/wiki/Foo">Foo</a>, <a href="https://example.com/a?b=1">site</a>, '
+            '<a href="/wiki/Nope?action=edit&redlink=1">Nope</a> and <a href="#top">top</a>.</p>')
+
+    def ctx(self, include=True, collect=True):
+        return LinkContext(lambda h: classify_href(h, self.wiki.origin + "/", self.wiki), include, collect)
+
+    def test_links_written_as_markdown(self):
+        t = html_to_text(self.html, links=self.ctx())
+        self.assertIn("[Survivalist](https://x.fandom.com/wiki/Survivalist)", t)
+        self.assertIn("[Damned](https://x.fandom.com/wiki/Damned_%28perk%29)", t)
+        self.assertIn("[site](https://example.com/a?b=1)", t)
+        self.assertNotIn("[Nope]", t)      # red link
+        self.assertNotIn("[top]", t)       # same-page anchor
+
+    def test_links_off_keeps_plain_text_but_can_still_collect(self):
+        c = self.ctx(include=False)
+        t = html_to_text(self.html, links=c)
+        self.assertNotIn("](", t)
+        self.assertIn("Survivalist", t)
+        kinds = {l.text: l.kind for l in c.links()}
+        self.assertEqual(kinds, {"Survivalist": "internal", "Damned": "internal", "Foo": "wiki", "site": "external"})
+
+    def test_no_context_means_plain_text(self):
+        self.assertNotIn("](", html_to_text(self.html))
+
+
+class Crawl(unittest.TestCase):
+    """perks -> survivalist -> (damned, equipment); damned also linked from perks."""
+    wiki = Wiki("https://x.fandom.com", "")
+    graph = {"Perks": ["Survivalist", "Damned"], "Survivalist": ["Damned", "Equipment", "Perks"],
+             "Damned": [], "Equipment": ["Deep"], "Deep": []}
+
+    def run_crawl(self, answers, depth, max_pages=100):
+        graph, wiki = self.graph, self.wiki
+        asked = []
+
+        class S(Scraper):
+            def fetch_page(self, w, t):
+                links = [Link(f"https://x.fandom.com/wiki/{n}", "internal", n, n) for n in graph[t]]
+                return Page(t, f"body of {t}", 1, links)
+
+            def resolve_titles(self, w, titles):
+                return {t: (t, True) for t in titles}
+
+        def ask(info):
+            asked.append((info["page"], info["title"]))
+            return answers.get(info["title"], "y")
+
+        opts = Options(fmt="txt", delay=0, crawl=True, depth=depth, max_pages=max_pages)
+        d = tempfile.mkdtemp()
+        s = S(lambda *a: None, threading.Event(), opts, ask=ask)
+        s.crawl_enabled = True
+        s.process([(wiki, "Perks")], d, "single", "t")
+        with open(os.path.join(d, os.listdir(d)[0]), encoding="utf-8") as fh:
+            text = fh.read()
+        return asked, [l[6:-6] for l in text.splitlines() if l.startswith("=====")]
+
+    def test_depth_0_asks_nothing(self):
+        asked, pages = self.run_crawl({}, 0)
+        self.assertEqual((asked, pages), ([], ["Perks"]))
+
+    def test_depth_1_only_direct_links_and_no_duplicates(self):
+        asked, pages = self.run_crawl({}, 1)
+        self.assertEqual(pages, ["Perks", "Survivalist", "Damned"])
+        self.assertEqual([a[1] for a in asked], ["Survivalist", "Damned"])
+
+    def test_depth_2_follows_links_inside_accepted_pages(self):
+        asked, pages = self.run_crawl({}, 2)
+        self.assertEqual(pages, ["Perks", "Survivalist", "Damned", "Equipment"])   # Deep is depth 3; Damned/Perks not re-asked
+        self.assertIn(("Survivalist", "Equipment"), asked)
+        self.assertNotIn(("Survivalist", "Damned"), asked)
+
+    def test_no_and_never(self):
+        asked, pages = self.run_crawl({"Survivalist": "n", "Damned": "x"}, 2)
+        self.assertEqual(pages, ["Perks"])
+
+    def test_never_is_remembered_on_other_pages(self):
+        asked, pages = self.run_crawl({"Damned": "x"}, 2)
+        self.assertEqual(pages, ["Perks", "Survivalist", "Equipment"])
+        self.assertEqual([a for a in asked if a[1] == "Damned"], [("Perks", "Damned")])
+
+    def test_yes_to_all_and_no_to_all(self):
+        asked, pages = self.run_crawl({"Survivalist": "ya"}, 1)
+        self.assertEqual(pages, ["Perks", "Survivalist", "Damned"])
+        self.assertEqual(len(asked), 1)                      # Damned was auto-accepted
+        asked, pages = self.run_crawl({"Survivalist": "na"}, 1)
+        self.assertEqual(pages, ["Perks"])
+
+    def test_max_pages(self):
+        _, pages = self.run_crawl({}, 2, max_pages=2)
+        self.assertEqual(pages, ["Perks", "Survivalist"])
 
 
 if __name__ == "__main__":

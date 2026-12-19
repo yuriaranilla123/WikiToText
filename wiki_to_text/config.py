@@ -24,6 +24,11 @@ class Options:
     namespaces: tuple = (0,)         # 0 = normal articles
     delay: float = REQUEST_DELAY_SECONDS
     contact: str = ""                # optional email/URL sent in the User-Agent
+    include_links: bool = True       # write links as [text](url)
+    crawl: bool = False              # offer to scrape linked pages (Individual Pages mode)
+    depth: int = 1                   # 0 = only the starting page(s)
+    max_pages: int = 100             # cap on pages collected by crawling
+    cross_wiki: bool = False         # also offer links that point to OTHER wikis
 
 
 def parse_namespaces(text):

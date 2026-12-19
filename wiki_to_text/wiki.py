@@ -3,7 +3,9 @@
 import ipaddress
 import re
 import socket
-from urllib.parse import urlparse, unquote, quote, parse_qs
+from dataclasses import dataclass
+from typing import Optional
+from urllib.parse import urlparse, unquote, quote, parse_qs, urljoin
 
 
 class LinkError(ValueError):
@@ -88,11 +90,42 @@ def parse_link(raw):
     return origin, prefix, (title or None)
 
 
+@dataclass
+class Link:
+    url: str
+    kind: str                       # 'internal' (same wiki) | 'wiki' (another wiki) | 'external'
+    title: Optional[str] = None     # page title for internal / wiki links
+    text: str = ''
+
+
+def classify_href(href, base_url, wiki):
+    """Turn an <a href> into a Link (or None for anchors, edit links, mailto:, ...)."""
+    href = (href or '').strip()
+    if not href or href.startswith('#') or href.lower().startswith(('javascript:', 'mailto:', 'tel:', 'data:')):
+        return None
+    url = urljoin(base_url, href)
+    p = urlparse(url)
+    if p.scheme not in ('http', 'https') or not p.netloc:
+        return None
+    q = p.query.lower()
+    if 'redlink=1' in q or 'action=edit' in q or 'action=history' in q:
+        return None                                   # link to a page that doesn't exist / edit pages
+    try:
+        origin, prefix, title = parse_link(url)
+    except LinkError:
+        return Link(url, 'external')
+    if not title:
+        return Link(url, 'external')
+    same = urlparse(origin).netloc.lower() == urlparse(wiki.origin).netloc.lower() and prefix == wiki.prefix
+    return Link(url, 'internal' if same else 'wiki', title)
+
+
 class Wiki:
     def __init__(self, origin, prefix):
         self.origin, self.prefix = origin, prefix
         self.api = None
         self.mainpage = None
+        self.ns_prefixes = set()        # lower-case names of non-article namespaces (File, Talk, ...)
         host = urlparse(origin).netloc.lower()
         for suffix in ('.fandom.com', '.wikia.com', '.wikia.org'):
             if host.endswith(suffix):

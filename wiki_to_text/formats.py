@@ -35,19 +35,22 @@ def file_suffix(fmt, single):
     return '</wiki_export>\n' if (fmt == 'xml' and single) else ''
 
 
-def page_to_txt(wiki, title, body, revid=None):
+def page_to_txt(wiki, title, body, revid=None, via=None, depth=0):
     rev = f"Revision: {revid} | " if revid else ""
-    return (f"===== {title} =====\nSource: {wiki.page_url(title)}\n"
+    found = f"Found via: {via} (depth {depth})\n" if via else ""
+    return (f"===== {title} =====\nSource: {wiki.page_url(title)}\n{found}"
             f"{rev}Retrieved: {_stamp()}\n\n{body}\n\n")
 
 
-def page_to_xml(wiki, title, body, revid=None, with_wiki_attr=True):
+def page_to_xml(wiki, title, body, revid=None, with_wiki_attr=True, via=None, depth=0):
     """Compact XML: one <page>, one <section> per heading, plain text inside.
     Very few tags = very few tokens, but still unambiguous structure for an LLM."""
     attrs = f"title={_xa(title)}"
     if with_wiki_attr:
         attrs += f" wiki={_xa(wiki.name)}"
     attrs += f" url={_xa(wiki.page_url(title))}"
+    if via:
+        attrs += f" via={_xa(via)} depth={_xa(str(depth))}"
     if revid:
         attrs += f" rev={_xa(str(revid))}"
     attrs += f" retrieved={_xa(_stamp())}"

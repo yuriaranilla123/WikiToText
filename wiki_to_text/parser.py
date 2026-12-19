@@ -4,8 +4,10 @@ Handles portable infoboxes, tables, lists, headings and tab/button groups
 (Fandom `wds-tabber`, old `<tabber>`, and tabbed infobox sections).
 """
 
+import contextvars
 import difflib
 import re
+from dataclasses import replace
 
 from bs4 import BeautifulSoup, NavigableString, Tag, Comment
 
@@ -22,6 +24,32 @@ BLOCK_TAGS = HEADINGS | {
     'p', 'div', 'section', 'article', 'aside', 'ul', 'ol', 'li', 'table', 'dl', 'dt', 'dd',
     'blockquote', 'pre', 'center', 'details', 'summary', 'tr', 'tbody', 'thead', 'figcaption',
 }
+
+
+# ---------- hyperlink support ----------
+
+class LinkContext:
+    """Tells the renderer what to do with <a> tags while one page is being converted."""
+
+    def __init__(self, classify, include=True, collect=False):
+        self.classify = classify        # href -> wiki.Link | None
+        self.include = include          # write [text](url) into the text
+        self.collect = collect          # remember links so the crawler can offer them
+        self.found = {}                 # url -> Link (in order of appearance)
+
+    def links(self):
+        return list(self.found.values())
+
+
+_LINKS = contextvars.ContextVar("wiki_links", default=None)
+
+
+def _md_text(text):
+    return text.replace('[', '(').replace(']', ')')
+
+
+def _md_url(url):
+    return url.replace('(', '%28').replace(')', '%29').replace(' ', '%20')
 
 
 # ---------- small helpers ----------
@@ -46,6 +74,17 @@ def inline_text(node):
     if node.name == 'br':
         return '\n'
     inner = ''.join(inline_text(c) for c in node.children)
+    if node.name == 'a':
+        ctx = _LINKS.get()
+        text = ' '.join(inner.split())
+        if ctx is not None and text and node.get('href'):
+            link = ctx.classify(node['href'])
+            if link:
+                if ctx.collect and link.url not in ctx.found:
+                    ctx.found[link.url] = replace(link, text=text)
+                if ctx.include:
+                    return f"[{_md_text(text)}]({_md_url(link.url)})"
+        return inner
     if node.name in BLOCK_TAGS:
         return '\n' + inner + '\n'
     if node.name in ('td', 'th'):
@@ -253,7 +292,16 @@ class Renderer:
             self.render_children(el, out)
 
 
-def html_to_text(html, full_tabs=False):
+def html_to_text(html, full_tabs=False, links=None):
+    """`links` is an optional LinkContext (hyperlink output / link collection)."""
+    token = _LINKS.set(links)
+    try:
+        return _html_to_text(html, full_tabs)
+    finally:
+        _LINKS.reset(token)
+
+
+def _html_to_text(html, full_tabs):
     soup = BeautifulSoup(html, 'html.parser')
     for sel in SKIP_SELECTORS:
         for el in soup.select(sel):

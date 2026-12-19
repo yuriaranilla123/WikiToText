@@ -10,6 +10,53 @@ from .scraper import Scraper
 from .theme import apply_theme
 
 
+def show_ask_dialog(root, info, reply):
+    """Non-blocking 'Would you like to include ...?' window. Puts 'y','n','x','ya','na' or 'stop' in `reply`."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    top = tk.Toplevel(root)
+    top.title("Include this page?")
+    top.transient(root)
+    top.configure(bg=ttk.Style(root).lookup("TFrame", "background"))
+    frm = ttk.Frame(top, padding=14)
+    frm.pack(fill="both", expand=True)
+    ttk.Label(frm, text=f"Found on: {info['page']}   (depth {info['depth']})",
+              style="Muted.TLabel").pack(anchor="w")
+    ttk.Label(frm, text="Would you like to include:").pack(anchor="w", pady=(10, 0))
+    ttk.Label(frm, text=info["text"], font=("TkDefaultFont", 12, "bold"), wraplength=520).pack(anchor="w")
+    ttk.Label(frm, text=info["url"], style="Muted.TLabel", wraplength=520).pack(anchor="w", pady=(0, 12))
+
+    done = {"v": False}
+
+    def answer(a):
+        if done["v"]:
+            return
+        done["v"] = True
+        reply.put(a)
+        top.destroy()
+
+    row1 = ttk.Frame(frm)
+    row1.pack(anchor="w")
+    for text, a in (("Yes  (y)", "y"), ("No  (n)", "n"), ("Never  (x)", "x")):
+        ttk.Button(row1, text=text, command=lambda a=a: answer(a)).pack(side="left", padx=(0, 8))
+    row2 = ttk.Frame(frm)
+    row2.pack(anchor="w", pady=(8, 0))
+    for text, a in (("Yes to all on this page", "ya"), ("No to all on this page", "na"), ("Stop", "stop")):
+        ttk.Button(row2, text=text, command=lambda a=a: answer(a)).pack(side="left", padx=(0, 8))
+    ttk.Label(frm, text="Never = never offer this page again during this run.",
+              style="Muted.TLabel").pack(anchor="w", pady=(10, 0))
+
+    for key, a in (("y", "y"), ("n", "n"), ("x", "x")):
+        top.bind(key, lambda e, a=a: answer(a))
+    top.protocol("WM_DELETE_WINDOW", lambda: answer("n"))
+    top.update_idletasks()
+    top.geometry(f"+{root.winfo_x() + 70}+{root.winfo_y() + 140}")
+    top.grab_set()
+    top.focus_force()
+    return top
+
+
 def run_gui():
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox, scrolledtext
@@ -17,8 +64,8 @@ def run_gui():
     cfg = load_config()
     root = tk.Tk()
     root.title(f"Wiki to Text {__version__}")
-    root.geometry("840x880")
-    root.minsize(720, 760)
+    root.geometry("840x760")
+    root.minsize(720, 660)
 
     q = queue.Queue()
     state = {"stop": None, "running": False}
@@ -36,24 +83,37 @@ def run_gui():
     ns_var = tk.StringVar(value=cfg.get("namespaces", "0"))
     contact_var = tk.StringVar(value=cfg.get("contact", ""))
     theme_var = tk.StringVar(value=cfg.get("theme", "auto"))
+    links_var = tk.BooleanVar(value=cfg.get("links", True))
+    crawl_var = tk.BooleanVar(value=cfg.get("crawl", False))
+    depth_var = tk.StringVar(value=str(cfg.get("depth", 1)))
+    maxpages_var = tk.StringVar(value=str(cfg.get("max_pages", 100)))
+    crosswiki_var = tk.BooleanVar(value=cfg.get("cross_wiki", False))
     status_var = tk.StringVar(value="Ready.")
 
     pad = {"padx": 10, "pady": 4}
     main = ttk.Frame(root)
     main.pack(fill="both", expand=True)
     main.columnconfigure(0, weight=1)
-    main.rowconfigure(9, weight=1)
+    main.rowconfigure(5, weight=1)
+
+    nb = ttk.Notebook(main)
+    nb.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 0))
+    tab1, tab2 = ttk.Frame(nb), ttk.Frame(nb)
+    for t in (tab1, tab2):
+        t.columnconfigure(0, weight=1)
+    nb.add(tab1, text="  Scrape  ")
+    nb.add(tab2, text="  Options  ")
 
     # --- mode ---
-    mf = ttk.LabelFrame(main, text="1. What do you want to scrape?")
+    mf = ttk.LabelFrame(tab1, text="1. What do you want to scrape?")
     mf.grid(row=0, column=0, sticky="ew", **pad)
-    ttk.Radiobutton(mf, text="All Articles  -  every article on that one wiki (never follows links to other wikis)",
+    ttk.Radiobutton(mf, text="All Articles  -  every article on that one wiki (never goes to other wikis)",
                     variable=mode_var, value="whole", command=lambda: on_mode()).pack(anchor="w", padx=8, pady=2)
-    ttk.Radiobutton(mf, text="Individual Pages  -  only the page links I add below (no crawling)",
+    ttk.Radiobutton(mf, text="Individual Pages  -  only the page links I add below (optional link-following: see Options tab)",
                     variable=mode_var, value="individual", command=lambda: on_mode()).pack(anchor="w", padx=8, pady=2)
 
     # --- links ---
-    lf = ttk.LabelFrame(main, text="2. Link(s)")
+    lf = ttk.LabelFrame(tab1, text="2. Link(s)")
     lf.grid(row=1, column=0, sticky="ew", **pad)
     lf.columnconfigure(0, weight=1)
     link_label = ttk.Label(lf, text="")
@@ -104,13 +164,15 @@ def run_gui():
             link_label.configure(text="Paste ANY link from the wiki (main page or any article):")
             add_btn.grid_remove()
             list_frame.grid_remove()
+            crawl_frame.grid_remove()
         else:
             link_label.configure(text="Paste one or more page links, then press Add (or Enter):")
             add_btn.grid()
             list_frame.grid()
+            crawl_frame.grid()
 
     # --- save folder ---
-    ff = ttk.LabelFrame(main, text="3. Save to")
+    ff = ttk.LabelFrame(tab1, text="3. Save to")
     ff.grid(row=2, column=0, sticky="ew", **pad)
     ff.columnconfigure(0, weight=1)
     ttk.Entry(ff, textvariable=folder_var).grid(row=0, column=0, sticky="ew", padx=8, pady=6)
@@ -156,8 +218,8 @@ def run_gui():
         save_config(cfg)
 
     # --- options ---
-    of = ttk.LabelFrame(main, text="4. Output (automatic by default)")
-    of.grid(row=3, column=0, sticky="ew", **pad)
+    of = ttk.LabelFrame(tab2, text="Output (automatic by default)")
+    of.grid(row=0, column=0, sticky="ew", **pad)
     fr = ttk.Frame(of)
     fr.pack(anchor="w", padx=8, pady=(2, 4))
     ttk.Label(fr, text="File format:").pack(side="left", padx=(0, 8))
@@ -178,8 +240,25 @@ def run_gui():
                     variable=skip_var).pack(anchor="w", padx=8, pady=(0, 4))
 
     # --- advanced ---
-    af = ttk.LabelFrame(main, text="5. Extras")
-    af.grid(row=4, column=0, sticky="ew", **pad)
+    hf = ttk.LabelFrame(tab2, text="Hyperlinks")
+    hf.grid(row=1, column=0, sticky="ew", **pad)
+    ttk.Checkbutton(hf, text="Include hyperlinks in the text  ( [name](url) )",
+                    variable=links_var).grid(row=0, column=0, columnspan=4, sticky="w", padx=8, pady=(2, 0))
+    crawl_frame = ttk.Frame(hf)
+    crawl_frame.grid(row=1, column=0, columnspan=4, sticky="w")
+    ttk.Checkbutton(crawl_frame, text="Crawl and scrape hyperlinks  (asks y / n / x for each link)",
+                    variable=crawl_var).grid(row=0, column=0, columnspan=5, sticky="w", padx=8, pady=2)
+    ttk.Label(crawl_frame, text="Depth:").grid(row=1, column=0, sticky="w", padx=(8, 4))
+    ttk.Spinbox(crawl_frame, from_=0, to=5, width=4, textvariable=depth_var).grid(row=1, column=1, sticky="w")
+    ttk.Label(crawl_frame, text="Max pages:").grid(row=1, column=2, sticky="w", padx=(14, 4))
+    ttk.Entry(crawl_frame, textvariable=maxpages_var, width=6).grid(row=1, column=3, sticky="w")
+    ttk.Label(crawl_frame, text="0 = only your page(s), 1 = pages they link to, 2 = links inside those ...",
+              style="Muted.TLabel").grid(row=2, column=0, columnspan=5, sticky="w", padx=8)
+    ttk.Checkbutton(crawl_frame, text="Also offer links to OTHER wikis (still asks first)",
+                    variable=crosswiki_var).grid(row=3, column=0, columnspan=5, sticky="w", padx=8, pady=(2, 4))
+
+    af = ttk.LabelFrame(tab2, text="Extras")
+    af.grid(row=2, column=0, sticky="ew", **pad)
     af.columnconfigure(1, weight=1)
     ttk.Label(af, text="Namespaces (All Articles):").grid(row=0, column=0, sticky="w", padx=8, pady=3)
     ttk.Entry(af, textvariable=ns_var, width=14).grid(row=0, column=1, sticky="w", padx=4)
@@ -195,18 +274,18 @@ def run_gui():
 
     # --- start / stop ---
     bf = ttk.Frame(main)
-    bf.grid(row=5, column=0, sticky="ew", **pad)
+    bf.grid(row=1, column=0, sticky="ew", **pad)
     start_btn = ttk.Button(bf, text="Start")
     stop_btn = ttk.Button(bf, text="Stop", state="disabled")
     start_btn.pack(side="left", padx=(0, 8))
     stop_btn.pack(side="left")
 
     pb = ttk.Progressbar(main, mode="determinate")
-    pb.grid(row=6, column=0, sticky="ew", **pad)
-    ttk.Label(main, textvariable=status_var).grid(row=7, column=0, sticky="w", padx=10)
-    ttk.Label(main, text="Log").grid(row=8, column=0, sticky="w", padx=10)
+    pb.grid(row=2, column=0, sticky="ew", **pad)
+    ttk.Label(main, textvariable=status_var).grid(row=3, column=0, sticky="w", padx=10)
+    ttk.Label(main, text="Log").grid(row=4, column=0, sticky="w", padx=10)
     log_box = scrolledtext.ScrolledText(main, height=6, wrap="word")
-    log_box.grid(row=9, column=0, sticky="nsew", padx=10, pady=(0, 10))
+    log_box.grid(row=5, column=0, sticky="nsew", padx=10, pady=(0, 10))
 
     def retheme(event=None):
         apply_theme(root, theme_var.get(), listbox, log_box)
@@ -239,24 +318,55 @@ def run_gui():
         except ValueError as e:
             messagebox.showwarning("Namespaces", str(e))
             return
+        try:
+            depth, max_pages = int(depth_var.get()), int(maxpages_var.get())
+            if depth < 0 or max_pages < 1:
+                raise ValueError
+        except ValueError:
+            messagebox.showwarning("Hyperlinks", "Depth must be 0 or more and Max pages must be 1 or more.")
+            return
+        crawl = crawl_var.get() and mode == "individual"
+        if crawl and depth == 0:
+            messagebox.showinfo("Depth is 0", "Depth 0 means only your own page(s) are scraped, so no links "
+                                "will be followed. Raise Depth to 1 to follow links.")
         cfg.update({"mode": mode, "folder": folder, "output": output_var.get(), "fmt": fmt_var.get(),
                     "skip": skip_var.get(), "fulltabs": fulltabs_var.get(), "namespaces": ns_var.get(),
-                    "contact": contact_var.get().strip(), "theme": theme_var.get(), "setup_done": True})
+                    "contact": contact_var.get().strip(), "theme": theme_var.get(), "setup_done": True,
+                    "links": links_var.get(), "crawl": crawl_var.get(), "depth": depth,
+                    "max_pages": max_pages, "cross_wiki": crosswiki_var.get()})
         save_config(cfg)
         opts = Options(fmt=fmt_var.get(), output=output_var.get(), skip_existing=skip_var.get(),
-                       full_tabs=fulltabs_var.get(), namespaces=namespaces, contact=contact_var.get().strip())
+                       full_tabs=fulltabs_var.get(), namespaces=namespaces, contact=contact_var.get().strip(),
+                       include_links=links_var.get(), crawl=crawl, depth=depth, max_pages=max_pages,
+                       cross_wiki=crosswiki_var.get())
         stop = threading.Event()
         state["stop"] = stop
         pb["value"] = 0
         log_box.delete("1.0", "end")
         set_running(True)
         status_var.set("Working...")
-        scraper = Scraper(emit, stop, opts)
+        def ask(info):
+            reply = queue.Queue()
+            q.put(("ask", (info, reply)))
+            while True:
+                try:
+                    return reply.get(timeout=0.2)
+                except queue.Empty:
+                    if stop.is_set():
+                        return "n"
+
+        scraper = Scraper(emit, stop, opts, ask=ask)
         threading.Thread(target=scraper.run, daemon=True, args=(mode, links, folder)).start()
 
     def stop_now():
         if state["stop"]:
             state["stop"].set()
+            d = state.get("dialog")
+            if d is not None:
+                try:
+                    d.destroy()
+                except Exception:
+                    pass
             status_var.set("Stopping after the current page...")
 
     start_btn.configure(command=start)
@@ -274,6 +384,8 @@ def run_gui():
                     pb["maximum"] = max(total, 1)
                     pb["value"] = done
                     status_var.set(f"{done} / {total} pages")
+                elif kind == "ask":
+                    state["dialog"] = show_ask_dialog(root, args[0], args[1])
                 elif kind == "done":
                     set_running(False)
                     status_var.set("Finished.")
