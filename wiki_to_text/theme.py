@@ -59,7 +59,8 @@ def apply_theme(root, choice, listbox=None, logbox=None):
     style.configure("TCombobox", fieldbackground=p["field"], background=p["button"], foreground=p["fg"],
                     arrowcolor=p["fg"], padding=3)
     style.map("TCombobox", fieldbackground=[("readonly", p["field"])],
-              foreground=[("readonly", p["fg"])], background=[("active", p["hover"])])
+              foreground=[("readonly", p["fg"])], background=[("active", p["hover"])],
+              selectbackground=[("readonly", p["field"])], selectforeground=[("readonly", p["fg"])])
     for sb in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
         style.configure(sb, background=p["button"], troughcolor=p["field"], arrowcolor=p["fg"],
                         bordercolor=p["border"], lightcolor=p["button"], darkcolor=p["button"])

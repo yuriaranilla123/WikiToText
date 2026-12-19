@@ -11,6 +11,7 @@ dist/
 *.exe
 
 # scraped output
+WikiToTextOutput/
 WikiToText/
 *.xml
 !tests/**/*.xml

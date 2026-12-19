@@ -6,6 +6,8 @@ It reads the wiki's *rendered* pages through the public MediaWiki API, so infobo
 
 > Not affiliated with Fandom. Wiki text is usually licensed (Fandom: CC BY-SA). Keep attribution if you republish it.
 
+![Wiki to Text window, dark theme, after scraping a Perks page](docs/images/window-scrape-dark.png)
+
 ## Contents
 [Features](#features) - [Download](#download-windows-no-python-needed) - [Use](#use) - [Output](#output) - [Updates](#updates) - [Build / publish](#building-the-exe-yourself) - [Limitations](#limitations) - [Project layout](#project-layout)
 
@@ -54,6 +56,12 @@ py fandom_to_text.py          (macOS / Linux: python3 fandom_to_text.py)
 2. **Options** tab: file format (TXT / XML), one file per page or one combined file, hyperlinks and crawling, namespaces, your contact, theme, updates.
 3. Press **Start**. **Stop** ends it after the current page.
 
+![Options tab, dark theme](docs/images/window-options-dark.png)
+
+The window follows your system's dark / light mode (or pick one in Extras):
+
+![Options tab, light theme](docs/images/window-options-light.png)
+
 Command line:
 ```
 py fandom_to_text.py all https://tdx.fandom.com/wiki/Calamity --format xml --out D:\Wikis
@@ -82,7 +90,15 @@ py fandom_to_text.py all --help
 
 *Auto* means: **All Articles** -> one file per page (`WikiToTextOutput/<wiki>/<Page>.xml`), **Individual Pages** -> one combined file (`<wiki>_selection_<date>.xml`). You can force either.
 
-Example (XML):
+Each run drops its file(s) into your **WikiToTextOutput** folder:
+
+![The WikiToTextOutput folder containing the combined XML file](docs/images/output-folder.png)
+
+A real result - the Perks page of a Fandom wiki, with every perk in the galleries kept as a link:
+
+![XML output: sections, gallery captions as links](docs/images/xml-output-sample.png)
+
+The structure looks like this (shortened):
 ```xml
 <page title="Perks" url="https://x.fandom.com/wiki/Perks" rev="11576" retrieved="2026-12-19T09:47:29Z">
 <section title="Basic Perks">
@@ -138,6 +154,7 @@ wiki_to_text/
   updater.py             update check and self-update
   gui.py  cli.py         the window and the command line
   theme.py  config.py    dark / light theme, settings
+docs/images/             screenshots used in this README
 tests/                   python -m unittest discover tests
 build_exe.bat            local Windows build
 .github/workflows/       automatic exe build + Release
