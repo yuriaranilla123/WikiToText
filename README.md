@@ -116,9 +116,12 @@ Each file starts with a note that it is a text extraction, not a backup.
 
 The program checks GitHub for a newer **Release** (at most once a day) and **asks before doing anything**: *Update now / Later / Skip this version*. Turn the check off in Options -> Extras, run it on demand with **Check now** (window) or `py fandom_to_text.py update` (command line), or skip the startup check with `--no-update-check`.
 
-- **Windows .exe:** downloads the new exe, verifies its size and SHA-256 checksum, then swaps it in as soon as the program closes and restarts it. If anything fails, nothing is changed.
-- **Run from a git clone:** offers `git pull`.
-- **Anything else:** opens the release page.
+- **Windows .exe:** downloads the new exe, verifies its size and SHA-256 checksum, then swaps it in as soon as the program closes and restarts it. It works even if you renamed the file, and replaces *that* file. If anything fails, nothing is changed.
+- **Running the `.py` files from a git clone:** runs `git pull`.
+- **Running the `.py` files without git** (for example from a downloaded zip): downloads the release's source code and copies the program files over the old ones. Every changed file is first saved in `.update_backup/v<old version>/`, your own files are left alone, and everything is rolled back if the new code doesn't compile. Restart the program afterwards. (Source downloads come from github.com over HTTPS but have no checksum.)
+- **Anything else** (a packaged program on macOS / Linux, or a release without the expected `.exe` files): opens the release page and tells you why.
+
+If you start the program with `py fandom_to_text.py` you are running the source, not the `.exe` - the two update differently, as described above.
 
 Settings live in `~/.wiki_to_text_config.json` and survive updates. Builds older than v1.1.2 can't detect updates (their update address was malformed) - install v1.1.2 or newer once by hand.
 
@@ -126,6 +129,10 @@ Settings live in `~/.wiki_to_text_config.json` and survive updates. Builds older
 1. `GITHUB_REPO` in `wiki_to_text/config.py` points at your repository. The short form (`owner/repo`) and the full GitHub link both work.
 2. Bump `__version__` in `wiki_to_text/__init__.py`, commit and push.
 3. Push a tag with the same number: `git tag vX.Y.Z && git push origin vX.Y.Z`. The workflow runs the tests, builds both exes and publishes them to a Release; users are then offered the update. (It refuses a tag that doesn't match `__version__`.)
+
+A release that doesn't carry the `.exe` files is **not offered** to people running the `.exe` (so a failed or still-running build can't send anyone to a dead end).
+
+**Release has no `.exe` attached?** Open the repository's **Actions** tab, click the run for your tag and read the first red step. Typical causes: the tag doesn't match `__version__` (fix the version, then publish a *new* tag - a tag can't be re-used once the release exists), or a test failed. Pushing the same tag again does nothing; delete the empty release and tag first, or just publish the next version number.
 
 Plain commits don't notify users, because there is no new `.exe` until a Release is built. The repository must be **public**, because the update check is anonymous.
 

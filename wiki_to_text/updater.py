@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import webbrowser
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -37,6 +38,15 @@ class UpdateInfo:
     notes: str
     page_url: str
     assets: List[dict] = field(default_factory=list)
+    source_url: str = ""            # zip of the release's source code (for people running the .py files)
+
+# The files the release workflow attaches; the running .exe is matched by KIND, not by its file name,
+# so a renamed copy ("WikiToText (1).exe") still updates correctly.
+ASSET_NAMES = {"gui": "WikiToText.exe", "cli": "WikiToText-cli.exe"}
+
+# Only these parts of a source download are ever copied over the program folder.
+SOURCE_PARTS = ("wiki_to_text/", "docs/", "tests/", ".github/", "fandom_to_text.py", "requirements.txt",
+                "requirements-build.txt", "README.md", "LICENSE", "build_exe.bat", ".gitignore")
 
 
 def normalize_repo(value):
@@ -70,8 +80,11 @@ def is_windows_exe():
     return is_frozen() and sys.platform.startswith("win")
 
 
-def check_for_update(repo=None, current=None, timeout=8) -> Tuple[Optional[UpdateInfo], Optional[str]]:
-    """Returns (UpdateInfo or None, error message or None). Never raises."""
+def check_for_update(repo=None, current=None, timeout=8, kind=None) -> Tuple[Optional[UpdateInfo], Optional[str]]:
+    """Returns (UpdateInfo or None, error message or None). Never raises.
+    kind="gui"/"cli": when running as the Windows .exe, a release that doesn't (yet) carry the matching
+    .exe is NOT offered - it would only send the user to a download page, and the build may still be
+    running or may have failed."""
     repo = normalize_repo(repo if repo is not None else GITHUB_REPO)
     current = current or __version__
     if not repo_configured(repo):
@@ -97,13 +110,18 @@ def check_for_update(repo=None, current=None, timeout=8) -> Tuple[Optional[Updat
         return None, None
     assets = [{"name": a.get("name", ""), "url": a.get("browser_download_url", ""),
                "size": a.get("size"), "digest": a.get("digest")} for a in d.get("assets", [])]
-    return UpdateInfo(tag.lstrip("vV"), tag, (d.get("body") or "").strip(), d.get("html_url", ""), assets), None
+    info = UpdateInfo(tag.lstrip("vV"), tag, (d.get("body") or "").strip(), d.get("html_url", ""), assets,
+                      f"https://github.com/{repo}/archive/refs/tags/{tag}.zip")
+    if kind and is_windows_exe() and not find_asset(info, kind):
+        return None, None
+    return info, None
 
 
-def find_asset(info, exe_path=None):
-    name = os.path.basename(exe_path or sys.executable).lower()
+def find_asset(info, kind="gui"):
+    """The release file for this kind of program ('gui' = the window, 'cli' = command line)."""
+    want = ASSET_NAMES.get(kind, ASSET_NAMES["gui"]).lower()
     for a in info.assets:
-        if a["name"].lower() == name:
+        if a["name"].lower() == want:
             return a
     return None
 
@@ -134,7 +152,7 @@ def download_asset(asset, dest, log=lambda m: None):
             if sha.hexdigest() != digest.split(":", 1)[1].lower():
                 raise UpdateError("The download failed its checksum check, so it was discarded.")
         else:
-            log("  (GitHub published no checksum for this file; verified the size only)")
+            log("  (no checksum published for this file; relying on the secure github.com download)")
         with open(part, "rb") as f:
             if sys.platform.startswith("win") and dest.lower().endswith((".exe", ".new")) and f.read(2) != b"MZ":
                 raise UpdateError("The downloaded file isn't a Windows program.")
@@ -184,32 +202,109 @@ def git_pull():
     return r.returncode == 0, (r.stdout + r.stderr).strip()
 
 
-def perform_update(info, log=lambda m: None, relaunch=True):
-    """Do the update the best way available. Returns {"kind": "replaced"|"git"|"browser"|"error", "message": str}.
-    kind == "replaced" means: the caller must now close the program so the swap can happen."""
-    if is_windows_exe():
-        asset = find_asset(info)
-        if asset:
-            exe = sys.executable
-            new = exe + ".new"
+def apply_source_update(info, log=lambda m: None, root=None):
+    """For people running the .py files without git: download the release's source zip and copy the
+    program files over the current ones. Old versions of every changed file are kept in
+    .update_backup/, and everything is rolled back if the new code doesn't even compile."""
+    root = Path(root or project_root()).resolve()
+    if not info.source_url:
+        raise UpdateError("This release has no source download.")
+    tmp = Path(tempfile.mkdtemp(prefix="wikitotext_update_"))
+    zpath = str(tmp / "source.zip")
+    try:
+        log(f"Downloading {info.tag} source ...")
+        download_asset({"url": info.source_url, "size": None, "digest": None}, zpath, log)
+        changed = []                                   # (target, backup or None)
+        with zipfile.ZipFile(zpath) as z:
+            names = [n for n in z.namelist() if not n.endswith("/")]
+            top = names[0].split("/")[0] + "/" if names else ""
+            rel = {n: n[len(top):] for n in names if n.startswith(top)}
+            if "wiki_to_text/__init__.py" not in rel.values() or "fandom_to_text.py" not in rel.values():
+                raise UpdateError("The download doesn't look like this program, so nothing was changed.")
+            backup = root / ".update_backup" / f"v{__version__}"
             try:
-                log(f"Downloading {info.tag} ...")
-                download_asset(asset, new, log)
-                start_windows_replacer(new, exe, relaunch)
-            except (UpdateError, OSError) as e:
-                if os.path.exists(new):
-                    os.remove(new)
-                return {"kind": "error", "message": f"Update failed: {e}\nNothing was changed."}
-            return {"kind": "replaced",
-                    "message": "Update downloaded. The program will close and "
-                               + ("restart on the new version." if relaunch else "be replaced - run it again.")}
-    elif not is_frozen():
-        res = git_pull()
-        if res is not None:
-            ok, out = res
-            return {"kind": "git" if ok else "error",
-                    "message": ("Updated with git pull. Please restart the program.\n\n" if ok else
-                                "git pull failed:\n") + out}
+                for name, r in rel.items():
+                    if not any(r == p or (p.endswith("/") and r.startswith(p)) for p in SOURCE_PARTS):
+                        continue
+                    target = (root / r).resolve()
+                    if root not in target.parents:     # never write outside the program folder
+                        continue
+                    data = z.read(name)
+                    bp = None
+                    if target.exists():
+                        if target.read_bytes() == data:
+                            continue
+                        bp = backup / r
+                        bp.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(target, bp)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+                    changed.append((target, bp))
+                for target, _ in changed:              # the new code must at least compile
+                    if target.suffix == ".py":
+                        compile(target.read_text(encoding="utf-8"), str(target), "exec")
+            except (OSError, SyntaxError, UnicodeError) as e:
+                for target, bp in changed:             # roll everything back
+                    try:
+                        if bp:
+                            shutil.copy2(bp, target)
+                        elif target.exists():
+                            target.unlink()
+                    except OSError:
+                        pass
+                raise UpdateError(f"{e}")
+        return len(changed), str(backup)
+    except zipfile.BadZipFile:
+        raise UpdateError("The download was not a valid zip file.")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _open_release_page(info, reason):
     if info.page_url:
         webbrowser.open(info.page_url)
-    return {"kind": "browser", "message": f"Opened the release page: {info.page_url}\nDownload the new version there."}
+    return {"kind": "browser",
+            "message": f"{reason}\n\nI opened the release page so you can download it:\n{info.page_url}"}
+
+
+def perform_update(info, log=lambda m: None, relaunch=True, kind="gui"):
+    """Do the update the best way available. Returns {"kind": ..., "message": str} where kind is
+    "replaced" (the caller must now close the program so the swap can happen), "source", "git",
+    "browser" (nothing automatic was possible, the release page was opened) or "error"."""
+    if is_windows_exe():
+        asset = find_asset(info, kind)
+        if not asset:
+            return _open_release_page(info, f"This release has no {ASSET_NAMES.get(kind, 'program')} file "
+                                            f"to download automatically.")
+        exe = sys.executable
+        new = exe + ".new"
+        try:
+            log(f"Downloading {info.tag} ...")
+            download_asset(asset, new, log)
+            start_windows_replacer(new, exe, relaunch)
+        except (UpdateError, OSError) as e:
+            if os.path.exists(new):
+                os.remove(new)
+            return {"kind": "error", "message": f"Update failed: {e}\nNothing was changed."}
+        return {"kind": "replaced",
+                "message": "Update downloaded. The program will close and "
+                           + ("restart on the new version." if relaunch else "be replaced - run it again.")}
+
+    if is_frozen():                                    # a packaged program on macOS / Linux (we don't build these)
+        return _open_release_page(info, "Automatic updating of packaged programs is only available on Windows.")
+
+    # running the .py files
+    res = git_pull()
+    if res is not None:
+        ok, out = res
+        return {"kind": "git" if ok else "error",
+                "message": ("Updated with git pull. Please restart the program.\n\n" if ok else
+                            "git pull failed:\n") + out}
+    try:
+        count, backup = apply_source_update(info, log)
+    except (UpdateError, OSError) as e:
+        return {"kind": "error", "message": f"Update failed: {e}\nNothing was changed.\n\n"
+                                            f"You can download it manually: {info.page_url}"}
+    return {"kind": "source",
+            "message": f"Updated {count} file(s) to version {info.version}. Please restart the program.\n\n"
+                       f"Your previous files were saved in:\n{backup}"}

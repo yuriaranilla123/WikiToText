@@ -78,7 +78,7 @@ def offer_update(forced=False):
             return False
         if time.time() - float(cfg.get("last_update_check", 0) or 0) < UPDATE_CHECK_INTERVAL_HOURS * 3600:
             return False
-    info, err = check_for_update()
+    info, err = check_for_update(kind="cli")
     if err is None or forced:
         cfg["last_update_check"] = time.time()
         save_config(cfg)
@@ -101,7 +101,7 @@ def offer_update(forced=False):
         return False
     if ans == "n":
         return False
-    res = perform_update(info, print, relaunch=False)
+    res = perform_update(info, print, relaunch=False, kind="cli")
     print(res["message"])
     return res["kind"] == "replaced"
 

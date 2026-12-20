@@ -1,8 +1,12 @@
 import hashlib
+import io
 import os
+import shutil
 import sys
 import tempfile
 import unittest
+import zipfile
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -100,6 +104,24 @@ class Check(unittest.TestCase):
         with mock.patch.object(updater.requests, "get", side_effect=updater.requests.ConnectionError()):
             self.assertIn("Couldn't reach", check_for_update(repo="me/x", current="1.0.0")[1])
 
+    def test_exe_user_is_not_offered_a_release_without_the_exe(self):
+        no_exe = dict(RELEASE, assets=[])                      # e.g. the build failed or is still running
+        with mock.patch.object(updater, "is_windows_exe", return_value=True):
+            self.assertEqual(self._check(no_exe, "gui"), (None, None))
+            info, _ = self._check(RELEASE, "gui")
+            self.assertEqual(info.version, "1.2.0")
+            only_gui = dict(RELEASE, assets=[RELEASE["assets"][0]])
+            self.assertIsNotNone(self._check(only_gui, "gui")[0])
+            self.assertEqual(self._check(only_gui, "cli"), (None, None))   # the cli exe is missing
+
+    def test_source_user_is_still_told_about_a_release_without_exes(self):
+        with mock.patch.object(updater, "is_windows_exe", return_value=False):
+            self.assertIsNotNone(self._check(dict(RELEASE, assets=[]), "gui")[0])
+
+    def _check(self, release, kind):
+        with mock.patch.object(updater.requests, "get", return_value=FakeResp(data=release)):
+            return check_for_update(repo="me/wiki-to-text", current="1.1.0", kind=kind)
+
     def test_placeholder_repo_disabled(self):
         self.assertIsNone(check_for_update(repo="OWNER/wiki-to-text")[0])
 
@@ -161,12 +183,114 @@ class Perform(unittest.TestCase):
         self.assertEqual(res["kind"], "error")
         self.assertEqual(os.listdir(d), [])
 
+    def test_renamed_exe_still_updates(self):
+        d = tempfile.mkdtemp()
+        exe = os.path.join(d, "My WikiToText copy (1).exe")
+        started = []
+        with mock.patch.object(updater, "is_windows_exe", return_value=True), \
+                mock.patch.object(sys, "executable", exe), \
+                mock.patch.object(updater, "download_asset", side_effect=lambda a, dest, log: open(dest, "wb").close()) as dl, \
+                mock.patch.object(updater, "start_windows_replacer", side_effect=lambda *a: started.append(a)):
+            res = updater.perform_update(self.info, kind="gui")
+        self.assertEqual(res["kind"], "replaced")
+        self.assertEqual(dl.call_args[0][0]["name"], "WikiToText.exe")      # picked by kind, not by file name
+        self.assertEqual(started[0][1], exe)                                  # and replaces THIS file
+
+    def test_cli_exe_gets_cli_asset(self):
+        self.assertEqual(updater.find_asset(self.info, "cli")["name"], "WikiToText-cli.exe")
+
+    def test_missing_asset_explains_why_and_opens_page(self):
+        info = UpdateInfo("1.2.0", "v1.2.0", "", "https://github.com/me/x/releases/tag/v1.2.0", [])
+        with mock.patch.object(updater, "is_windows_exe", return_value=True), \
+                mock.patch.object(updater.webbrowser, "open") as op:
+            res = updater.perform_update(info)
+        self.assertEqual(res["kind"], "browser")
+        self.assertIn("no WikiToText.exe file", res["message"])
+        op.assert_called_once()
+
     def test_replacer_script(self):
         s = build_replacer_script(r"C:\Apps\100%\W.exe.new", r"C:\Apps\100%\W.exe", True)
         self.assertIn('move /y "C:\\Apps\\100%%\\W.exe.new" "C:\\Apps\\100%%\\W.exe"', s)
         self.assertIn('start "" "C:\\Apps\\100%%\\W.exe"', s)
         self.assertIn('del "%~f0"', s)
         self.assertNotIn("start ", build_replacer_script("a.new", "a.exe", False))
+
+
+def make_zip(files, top="WikiToText-1.2.0/"):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, data in files.items():
+            z.writestr(name if name.startswith("../") or name.startswith("/") else top + name, data)
+    return buf.getvalue()
+
+
+class SourceUpdate(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        (self.root / "wiki_to_text").mkdir()
+        (self.root / "wiki_to_text" / "__init__.py").write_text('__version__ = "1.1.0"\n')
+        (self.root / "wiki_to_text" / "same.py").write_text("x = 1\n")
+        (self.root / "fandom_to_text.py").write_text("# old launcher\n")
+        (self.root / "my_notes.txt").write_text("keep me\n")
+        self.info = UpdateInfo("1.2.0", "v1.2.0", "", "https://github.com/me/x/releases/tag/v1.2.0", [],
+                               "https://github.com/me/x/archive/refs/tags/v1.2.0.zip")
+
+    def run_update(self, files):
+        data = make_zip(files)
+
+        def fake_download(asset, dest, log=lambda m: None):
+            with open(dest, "wb") as f:
+                f.write(data)
+        with mock.patch.object(updater, "download_asset", side_effect=fake_download):
+            return updater.apply_source_update(self.info, root=self.root)
+
+    GOOD = {"wiki_to_text/__init__.py": '__version__ = "1.2.0"\n', "wiki_to_text/same.py": "x = 1\n",
+            "wiki_to_text/new_module.py": "y = 2\n", "fandom_to_text.py": "# new launcher\n",
+            "README.md": "readme\n", "unrelated/evil.txt": "nope"}
+
+    def test_files_updated_backed_up_and_others_untouched(self):
+        count, backup = self.run_update(self.GOOD)
+        self.assertEqual(count, 4)                                            # init, new_module, launcher, README
+        self.assertIn("1.2.0", (self.root / "wiki_to_text" / "__init__.py").read_text())
+        self.assertTrue((self.root / "wiki_to_text" / "new_module.py").exists())
+        self.assertEqual((self.root / "my_notes.txt").read_text(), "keep me\n")   # user's own file untouched
+        self.assertFalse((self.root / "unrelated").exists())                       # not a program file
+        self.assertEqual((Path(backup) / "fandom_to_text.py").read_text(), "# old launcher\n")
+        self.assertFalse((Path(backup) / "wiki_to_text" / "same.py").exists())     # unchanged files aren't copied
+
+    def test_broken_new_code_is_rolled_back(self):
+        files = dict(self.GOOD, **{"wiki_to_text/new_module.py": "def broken(:\n"})
+        with self.assertRaises(UpdateError):
+            self.run_update(files)
+        self.assertIn("1.1.0", (self.root / "wiki_to_text" / "__init__.py").read_text())
+        self.assertEqual((self.root / "fandom_to_text.py").read_text(), "# old launcher\n")
+        self.assertFalse((self.root / "wiki_to_text" / "new_module.py").exists())
+
+    def test_zip_that_is_not_this_program_is_rejected(self):
+        with self.assertRaises(UpdateError):
+            self.run_update({"hello.txt": "hi"})
+        self.assertEqual((self.root / "fandom_to_text.py").read_text(), "# old launcher\n")
+
+    def test_path_escape_attempts_are_ignored(self):
+        files = dict(self.GOOD, **{"wiki_to_text/../../escaped.py": "boom = 1\n"})
+        self.run_update(files)
+        self.assertFalse((self.root.parent / "escaped.py").exists())
+
+    def test_perform_update_from_source_uses_the_zip_when_not_a_git_copy(self):
+        with mock.patch.object(updater, "is_frozen", return_value=False), \
+                mock.patch.object(updater, "git_pull", return_value=None), \
+                mock.patch.object(updater, "apply_source_update", return_value=(3, "/b")) as ap:
+            res = updater.perform_update(self.info)
+        self.assertEqual(res["kind"], "source")
+        ap.assert_called_once()
+
+    def test_perform_update_failure_changes_nothing_and_says_so(self):
+        with mock.patch.object(updater, "is_frozen", return_value=False), \
+                mock.patch.object(updater, "git_pull", return_value=None), \
+                mock.patch.object(updater, "apply_source_update", side_effect=UpdateError("boom")):
+            res = updater.perform_update(self.info)
+        self.assertEqual(res["kind"], "error")
+        self.assertIn("Nothing was changed", res["message"])
 
 
 if __name__ == "__main__":

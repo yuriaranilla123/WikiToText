@@ -381,7 +381,7 @@ def run_gui():
     # ---- updates ----
     def check_updates(manual=False):
         def work():
-            info, err = check_for_update()
+            info, err = check_for_update(kind="gui")
             q.put(("update_checked", (info, err, manual)))
         threading.Thread(target=work, daemon=True).start()
         if manual:
@@ -399,7 +399,7 @@ def run_gui():
             status_var.set("Updating...")
 
             def work():
-                res = perform_update(info, lambda m: emit("log", m), relaunch=True)
+                res = perform_update(info, lambda m: emit("log", m), relaunch=True, kind="gui")
                 q.put(("update_result", (res,)))
             threading.Thread(target=work, daemon=True).start()
 
