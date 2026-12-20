@@ -164,12 +164,19 @@ def download_asset(asset, dest, log=lambda m: None):
             os.remove(part)
 
 
+# Windows process-creation flags (written as numbers so this module also imports on macOS / Linux).
+# CREATE_NO_WINDOW must NOT be combined with DETACHED_PROCESS: Windows then ignores it, the script has no
+# console, and every command it runs (timeout, chcp ...) pops up its own visible console window.
+_CREATE_NO_WINDOW = 0x08000000
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
+
+
 def build_replacer_script(new_path, old_path, relaunch):
     """Batch file: wait until the old .exe is free, swap in the new one, optionally restart it."""
     esc = lambda p: str(p).replace("%", "%%")
     lines = [
         "@echo off", "chcp 65001 >nul", "set /a tries=0", ":retry", "set /a tries+=1",
-        "if %tries% gtr 90 goto done", "timeout /t 1 /nobreak >nul",
+        "if %tries% gtr 90 goto done", "ping -n 2 127.0.0.1 >nul",       # ~1 second pause, needs no keyboard
         f'move /y "{esc(new_path)}" "{esc(old_path)}" >nul 2>&1', "if errorlevel 1 goto retry",
     ]
     if relaunch:
@@ -181,8 +188,8 @@ def build_replacer_script(new_path, old_path, relaunch):
 def start_windows_replacer(new_path, old_path, relaunch):
     bat = Path(tempfile.gettempdir()) / f"wikitotext_update_{os.getpid()}.bat"
     bat.write_text(build_replacer_script(new_path, old_path, relaunch), encoding="utf-8")
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-    subprocess.Popen(["cmd.exe", "/c", str(bat)], creationflags=flags, close_fds=True)
+    subprocess.Popen(["cmd.exe", "/c", str(bat)], creationflags=_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP,
+                     close_fds=True)
 
 
 def project_root():

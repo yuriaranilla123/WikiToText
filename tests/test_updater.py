@@ -208,6 +208,19 @@ class Perform(unittest.TestCase):
         self.assertIn("no WikiToText.exe file", res["message"])
         op.assert_called_once()
 
+    def test_helper_is_started_with_a_hidden_console_not_detached(self):
+        with mock.patch.object(updater.subprocess, "Popen") as popen:
+            updater.start_windows_replacer("a.exe.new", "a.exe", True)
+        flags = popen.call_args.kwargs["creationflags"]
+        self.assertTrue(flags & 0x08000000)           # CREATE_NO_WINDOW
+        self.assertFalse(flags & 0x00000008)          # never DETACHED_PROCESS (it cancels NO_WINDOW)
+        self.assertEqual(popen.call_args.args[0][:2], ["cmd.exe", "/c"])
+
+    def test_helper_script_uses_no_commands_that_need_a_keyboard(self):
+        s = build_replacer_script("a.new", "a.exe", True)
+        self.assertNotIn("timeout", s)
+        self.assertIn("ping -n 2 127.0.0.1", s)
+
     def test_replacer_script(self):
         s = build_replacer_script(r"C:\Apps\100%\W.exe.new", r"C:\Apps\100%\W.exe", True)
         self.assertIn('move /y "C:\\Apps\\100%%\\W.exe.new" "C:\\Apps\\100%%\\W.exe"', s)
