@@ -232,7 +232,8 @@ def apply_source_update(info, log=lambda m: None, root=None):
                     data = z.read(name)
                     bp = None
                     if target.exists():
-                        if target.read_bytes() == data:
+                        # same content, ignoring Windows/Unix line endings (git often converts them)
+                        if target.read_bytes().replace(b"\r\n", b"\n") == data.replace(b"\r\n", b"\n"):
                             continue
                         bp = backup / r
                         bp.parent.mkdir(parents=True, exist_ok=True)

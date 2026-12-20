@@ -229,7 +229,7 @@ class SourceUpdate(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp())
         (self.root / "wiki_to_text").mkdir()
         (self.root / "wiki_to_text" / "__init__.py").write_text('__version__ = "1.1.0"\n')
-        (self.root / "wiki_to_text" / "same.py").write_text("x = 1\n")
+        (self.root / "wiki_to_text" / "same.py").write_text("x = 1\n")      # CRLF on Windows, LF elsewhere
         (self.root / "fandom_to_text.py").write_text("# old launcher\n")
         (self.root / "my_notes.txt").write_text("keep me\n")
         self.info = UpdateInfo("1.2.0", "v1.2.0", "", "https://github.com/me/x/releases/tag/v1.2.0", [],
@@ -257,6 +257,15 @@ class SourceUpdate(unittest.TestCase):
         self.assertFalse((self.root / "unrelated").exists())                       # not a program file
         self.assertEqual((Path(backup) / "fandom_to_text.py").read_text(), "# old launcher\n")
         self.assertFalse((Path(backup) / "wiki_to_text" / "same.py").exists())     # unchanged files aren't copied
+
+    def test_line_ending_differences_do_not_count_as_changes(self):
+        # exactly what a Windows checkout looks like: same text, CRLF on disk, LF in the download
+        (self.root / "wiki_to_text" / "same.py").write_bytes(b"x = 1\r\n")
+        (self.root / "README.md").write_bytes(b"readme\r\n")
+        count, backup = self.run_update(self.GOOD)
+        self.assertEqual(count, 3)                                            # init, new_module, launcher only
+        self.assertEqual((self.root / "wiki_to_text" / "same.py").read_bytes(), b"x = 1\r\n")   # left untouched
+        self.assertFalse((Path(backup) / "README.md").exists())
 
     def test_broken_new_code_is_rolled_back(self):
         files = dict(self.GOOD, **{"wiki_to_text/new_module.py": "def broken(:\n"})
